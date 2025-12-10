@@ -1,0 +1,100 @@
+version: '3.8'
+
+services:
+  # FastAPI Application Service
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: stock-index-api
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=development
+      - DEBUG=true
+      - DATABASE_PATH=/app/data/stock_index.duckdb
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+      - EXPORT_DIR=/app/exports
+      - DATA_PROVIDER=yahoo
+      - INDEX_SIZE=100
+      - MIN_HISTORY_DAYS=30
+    volumes:
+      # Persist database and exports
+      - stock_data:/app/data
+      - stock_exports:/app/exports
+      - ./logs:/app/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - stock-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Redis Cache Service
+  redis:
+    image: redis:7-alpine
+    container_name: stock-index-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - stock-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # Data Ingestion Job (runs once and exits)
+  ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: stock-index-ingestion
+    command: ["python", "-m", "scripts.run_ingestion"]
+    environment:
+      - ENVIRONMENT=development
+      - DEBUG=true
+      - DATABASE_PATH=/app/data/stock_index.duckdb
+      - DATA_PROVIDER=yahoo
+      - MIN_HISTORY_DAYS=30
+    volumes:
+      - stock_data:/app/data
+      - ./logs:/app/logs
+    networks:
+      - stock-network
+    profiles:
+      - ingestion  # Only runs when explicitly called
+    depends_on:
+      - redis
+
+# Named volumes for data persistence
+volumes:
+  stock_data:
+    driver: local
+  stock_exports:
+    driver: local
+  redis_data:
+    driver: local
+
+# Network for service communication
+networks:
+  stock-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
